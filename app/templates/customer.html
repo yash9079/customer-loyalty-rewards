@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Box Rewards — Claim Points</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <h1>Box Loyalty Rewards</h1>
+      <a class="nav-link" href="/owner">Factory Owner Dashboard &rarr;</a>
+    </header>
+
+    <div id="statusMsg" class="msg hidden"></div>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2 style="margin-top: 0; font-size: 1.15rem;">Claim Your Box Code</h2>
+        <form id="claimForm">
+          <label for="contactInput">Email or Phone *</label>
+          <input id="contactInput" type="text" required placeholder="you@example.com or 9876543210" />
+
+          <label for="nameInput">Your Name (optional)</label>
+          <input id="nameInput" type="text" placeholder="e.g. Rohan" />
+
+          <label for="codeInput">Box Insert Code *</label>
+          <input id="codeInput" type="text" required placeholder="BOX-XXXX-XXXX-XXXX" />
+
+          <button type="submit">Claim Points</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2 style="margin-top: 0; font-size: 1.15rem;">Your Points Balance</h2>
+        <p id="balanceSummary" style="color: var(--muted);">
+          Enter your email or phone and click "Check Balance" or claim a box code.
+        </p>
+        <div style="font-size: 2rem; font-weight: 700; margin: 10px 0;">
+          <span id="pointsVal">0</span> <span style="font-size: 1rem; font-weight: 500;">pts</span>
+        </div>
+        <button id="checkBtn" type="button" class="secondary">Check Balance</button>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2 style="margin-top: 0; font-size: 1.15rem;">Available Rewards</h2>
+      <div id="rewardsGrid" class="grid-2"></div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin-top: 0; font-size: 1.15rem;">Your Redemptions</h2>
+      <table>
+        <thead>
+          <tr><th>Reward</th><th>Points</th><th>Status</th><th>Date</th></tr>
+        </thead>
+        <tbody id="redemptionsBody">
+          <tr><td colspan="4" style="color: var(--muted);">No redemptions yet.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    const statusMsg = document.getElementById("statusMsg");
+    const contactInput = document.getElementById("contactInput");
+    const nameInput = document.getElementById("nameInput");
+    const codeInput = document.getElementById("codeInput");
+    const pointsVal = document.getElementById("pointsVal");
+    const balanceSummary = document.getElementById("balanceSummary");
+    const rewardsGrid = document.getElementById("rewardsGrid");
+    const redemptionsBody = document.getElementById("redemptionsBody");
+
+    function showMsg(text, ok) {
+      statusMsg.textContent = text;
+      statusMsg.className = `msg ${ok ? "ok" : "err"}`;
+    }
+
+    // Support QR code deep-links like /?code=BOX-XXXX-XXXX-XXXX
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("code")) {
+      codeInput.value = params.get("code");
+    }
+    const savedContact = localStorage.getItem("loyalty_contact");
+    if (savedContact) {
+      contactInput.value = savedContact;
+    }
+
+    async function refreshBalance() {
+      const contact = contactInput.value.trim();
+      const query = contact ? `?contact=${encodeURIComponent(contact)}` : "?contact=__guest__";
+      const res = await fetch(`/api/customers/balance${query}`);
+      if (!res.ok) return;
+      const data = await res.json();
+
+      pointsVal.textContent = data.points_balance;
+      if (data.found) {
+        balanceSummary.textContent = `Welcome, ${data.display_name} (Lifetime earned: ${data.lifetime_points} pts)`;
+      } else if (contact) {
+        balanceSummary.textContent = "No points yet for this email/phone. Claim a box code to start.";
+      }
+
+      rewardsGrid.innerHTML = "";
+      for (const rw of data.rewards) {
+        const div = document.createElement("div");
+        div.className = "reward-item";
+        const canAfford = data.found && data.points_balance >= rw.points_cost;
+        div.innerHTML = `
+          <div>
+            <strong>${rw.title}</strong>
+            <div style="font-size: 0.86rem; color: var(--muted); margin-top: 4px;">${rw.description}</div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span class="pill">${rw.points_cost} pts</span>
+            <button ${canAfford ? "" : "disabled"} data-id="${rw.id}">Redeem</button>
+          </div>
+        `;
+        div.querySelector("button").addEventListener("click", () => redeemReward(rw.id));
+        rewardsGrid.appendChild(div);
+      }
+
+      redemptionsBody.innerHTML = data.redemptions.length
+        ? data.redemptions.map(r => `
+            <tr>
+              <td>${r.title}</td>
+              <td>${r.points_spent}</td>
+              <td><span class="pill">${r.status}</span></td>
+              <td>${new Date(r.created_at).toLocaleDateString()}</td>
+            </tr>`).join("")
+        : `<tr><td colspan="4" style="color: var(--muted);">No redemptions yet.</td></tr>`;
+    }
+
+    async function redeemReward(rewardId) {
+      const contact = contactInput.value.trim();
+      if (!contact) return showMsg("Enter your email or phone first.", false);
+      const res = await fetch("/api/rewards/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contact, reward_id: rewardId }),
+      });
+      const data = await res.json();
+      if (!res.ok) return showMsg(data.detail || "Could not redeem reward.", false);
+      showMsg(`Redeemed "${data.reward_title}"! Remaining balance: ${data.points_balance} pts.`, true);
+      refreshBalance();
+    }
+
+    document.getElementById("claimForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const contact = contactInput.value.trim();
+      localStorage.setItem("loyalty_contact", contact);
+      const res = await fetch("/api/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contact,
+          name: nameInput.value.trim() || null,
+          code: codeInput.value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) return showMsg(data.detail || "Claim failed.", false);
+      showMsg(`+${data.points_awarded} points added for ${data.product_sku}! Total balance: ${data.points_balance} pts.`, true);
+      codeInput.value = "";
+      refreshBalance();
+    });
+
+    document.getElementById("checkBtn").addEventListener("click", refreshBalance);
+    refreshBalance();
+  </script>
+</body>
+</html>

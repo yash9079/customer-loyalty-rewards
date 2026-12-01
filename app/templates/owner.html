@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Factory Owner Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <h1>Factory Owner Dashboard</h1>
+      <a class="nav-link" href="/">&larr; Customer Portal</a>
+    </header>
+
+    <div id="ownerMsg" class="msg hidden"></div>
+
+    <section id="loginCard" class="card">
+      <h2 style="margin-top:0; font-size:1.1rem;">Owner Sign-In</h2>
+      <label for="tokenInput">Owner Token (from .env)</label>
+      <input id="tokenInput" type="password" placeholder="Enter OWNER_TOKEN" />
+      <button id="loginBtn" type="button">Unlock Dashboard</button>
+    </section>
+
+    <div id="dashboard" style="display:none;">
+      <div class="stats-row">
+        <div class="stat-box"><div class="label">Total Codes</div><div id="sTotal" class="val">0</div></div>
+        <div class="stat-box"><div class="label">Redeemed</div><div id="sRedeemed" class="val">0</div></div>
+        <div class="stat-box"><div class="label">Unused</div><div id="sUnused" class="val">0</div></div>
+        <div class="stat-box"><div class="label">Voided</div><div id="sVoided" class="val">0</div></div>
+        <div class="stat-box"><div class="label">Customers</div><div id="sCustomers" class="val">0</div></div>
+        <div class="stat-box"><div class="label">Points Issued</div><div id="sPoints" class="val">0</div></div>
+      </div>
+
+      <div class="grid-2">
+        <section class="card">
+          <h2 style="margin-top:0; font-size:1.1rem;">Generate Box Code Batch</h2>
+          <form id="batchForm">
+            <label>Batch Name</label>
+            <input id="bName" type="text" required placeholder="e.g. Dec-2026-Run-A" />
+            <label>Product SKU</label>
+            <input id="bSku" type="text" required placeholder="e.g. WIDGET-BOX-12" />
+            <label>Points Per Box</label>
+            <input id="bPoints" type="number" min="1" value="50" required />
+            <label>Quantity of Codes</label>
+            <input id="bQty" type="number" min="1" max="5000" value="10" required />
+            <button type="submit">Generate Codes</button>
+          </form>
+          <div id="csvDownloadWrap" style="margin-top:12px; display:none;">
+            <button id="downloadCsvBtn" type="button" class="secondary">Download Generated Codes (CSV)</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2 style="margin-top:0; font-size:1.1rem;">Add New Reward</h2>
+          <form id="rewardForm">
+            <label>Reward Title</label>
+            <input id="rTitle" type="text" required placeholder="e.g. Free Mystery Box" />
+            <label>Description</label>
+            <input id="rDesc" type="text" required placeholder="Short note for customers" />
+            <label>Points Cost</label>
+            <input id="rCost" type="number" min="1" value="150" required />
+            <button type="submit">Add Reward</button>
+          </form>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2 style="margin-top:0; font-size:1.1rem;">Code Batches</h2>
+        <table>
+          <thead><tr><th>Batch</th><th>SKU</th><th>Pts/Box</th><th>Redeemed / Total</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody id="batchesBody"></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <h2 style="margin-top:0; font-size:1.1rem;">Customer Reward Redemptions</h2>
+        <table>
+          <thead><tr><th>Customer</th><th>Reward</th><th>Points</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody id="redemptionsBody"></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <h2 style="margin-top:0; font-size:1.1rem;">Recent Audit &amp; Fraud Log</h2>
+        <table>
+          <thead><tr><th>Event</th><th>Actor</th><th>Details</th><th>Time</th></tr></thead>
+          <tbody id="logsBody"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const ownerMsg = document.getElementById("ownerMsg");
+    const loginCard = document.getElementById("loginCard");
+    const dashboard = document.getElementById("dashboard");
+    const tokenInput = document.getElementById("tokenInput");
+    let lastGeneratedCodes = [];
+    let lastBatchName = "codes";
+
+    function showMsg(text, ok) {
+      ownerMsg.textContent = text;
+      ownerMsg.className = `msg ${ok ? "ok" : "err"}`;
+    }
+
+    function getToken() {
+      return sessionStorage.getItem("owner_token") || "";
+    }
+
+    async function loadDashboard() {
+      const token = getToken();
+      if (!token) return;
+      const res = await fetch("/api/owner/overview", { headers: { "X-Owner-Token": token } });
+      if (!res.ok) {
+        sessionStorage.removeItem("owner_token");
+        loginCard.style.display = "block";
+        dashboard.style.display = "none";
+        return showMsg("Invalid owner token.", false);
+      }
+      const data = await res.json();
+      loginCard.style.display = "none";
+      dashboard.style.display = "block";
+
+      document.getElementById("sTotal").textContent = data.stats.total_codes;
+      document.getElementById("sRedeemed").textContent = data.stats.redeemed_codes;
+      document.getElementById("sUnused").textContent = data.stats.unused_codes;
+      document.getElementById("sVoided").textContent = data.stats.voided_codes;
+      document.getElementById("sCustomers").textContent = data.stats.customer_count;
+      document.getElementById("sPoints").textContent = data.stats.total_points_issued;
+
+      document.getElementById("batchesBody").innerHTML = data.batches.map(b => `
+        <tr>
+          <td>${b.batch_name}</td>
+          <td>${b.product_sku}</td>
+          <td>${b.points_per_box}</td>
+          <td>${b.redeemed_count} / ${b.quantity}</td>
+          <td><span class="pill">${b.is_voided ? "voided" : "active"}</span></td>
+          <td>${b.is_voided ? "-" : `<button class="danger" onclick="voidBatch('${b.id}')">Void</button>`}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("redemptionsBody").innerHTML = data.redemptions.map(r => `
+        <tr>
+          <td>${r.display_name} (${r.contact})</td>
+          <td>${r.reward_title}</td>
+          <td>${r.points_spent}</td>
+          <td><span class="pill">${r.status}</span></td>
+          <td>${r.status === "pending" ? `<button onclick="fulfill('${r.id}')">Mark Fulfilled</button>` : "-"}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("logsBody").innerHTML = data.audit_logs.map(l => `
+        <tr>
+          <td><span class="pill">${l.event_type}</span></td>
+          <td>${l.actor}</td>
+          <td>${l.details}</td>
+          <td>${new Date(l.created_at).toLocaleString()}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function voidBatch(id) {
+      const res = await fetch(`/api/owner/batches/${id}/void`, {
+        method: "POST",
+        headers: { "X-Owner-Token": getToken() },
+      });
+      if (res.ok) {
+        const d = await res.json();
+        showMsg(`Voided ${d.voided_unused_codes} unused codes in batch.`, true);
+        loadDashboard();
+      }
+    }
+
+    async function fulfill(id) {
+      const res = await fetch(`/api/owner/redemptions/${id}/fulfill`, {
+        method: "POST",
+        headers: { "X-Owner-Token": getToken() },
+      });
+      if (res.ok) {
+        showMsg("Redemption marked as fulfilled.", true);
+        loadDashboard();
+      }
+    }
+
+    document.getElementById("loginBtn").addEventListener("click", () => {
+      sessionStorage.setItem("owner_token", tokenInput.value.trim());
+      loadDashboard();
+    });
+
+    document.getElementById("batchForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await fetch("/api/owner/batches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Owner-Token": getToken() },
+        body: JSON.stringify({
+          batch_name: document.getElementById("bName").value,
+          product_sku: document.getElementById("bSku").value,
+          points_per_box: Number(document.getElementById("bPoints").value),
+          quantity: Number(document.getElementById("bQty").value),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) return showMsg(data.detail || "Failed to generate batch.", false);
+      lastGeneratedCodes = data.codes;
+      lastBatchName = data.batch_name;
+      document.getElementById("csvDownloadWrap").style.display = "block";
+      showMsg(`Generated ${data.quantity} box codes for "${data.batch_name}". Download the CSV for printing!`, true);
+      loadDashboard();
+    });
+
+    document.getElementById("downloadCsvBtn").addEventListener("click", () => {
+      const csv = "box_code\n" + lastGeneratedCodes.join("\n");
+      const blob = new Blob([csv], { type: "text/csv" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${lastBatchName}-codes.csv`;
+      a.click();
+    });
+
+    document.getElementById("rewardForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await fetch("/api/owner/rewards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Owner-Token": getToken() },
+        body: JSON.stringify({
+          title: document.getElementById("rTitle").value,
+          description: document.getElementById("rDesc").value,
+          points_cost: Number(document.getElementById("rCost").value),
+        }),
+      });
+      if (res.ok) {
+        showMsg("New reward added to catalog.", true);
+        e.target.reset();
+        loadDashboard();
+      }
+    });
+
+    if (getToken()) loadDashboard();
+  </script>
+</body>
+</html>
